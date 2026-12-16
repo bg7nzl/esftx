@@ -1,5 +1,5 @@
 // Copyright (c) 2026 bg7nzl <bg7nzl@163.com>
-//! Streaming FT4/FT8 reception, message packing and channel coding.
+//! Streaming and narrowband FT4/FT8 reception, message packing and channel coding.
 #![doc = include_str!("../README.md")]
 #![no_std]
 #![forbid(unsafe_code)]
@@ -9,6 +9,7 @@ mod callsign;
 mod encode;
 mod fec;
 mod message;
+mod narrow;
 mod search;
 mod tables {
     include!(concat!(env!("OUT_DIR"), "/tables.rs"));
@@ -18,9 +19,11 @@ pub use callsign::{CallsignHash, CallsignTable};
 pub use encode::EncodeError;
 pub use fec::Decoder;
 pub use message::{Message, Payload};
+pub use narrow::NarrowReceiver;
 pub use search::Receiver;
 
 const _: () = assert!(core::mem::size_of::<Receiver>() <= 13 * 1024);
+const _: () = assert!(core::mem::size_of::<NarrowReceiver>() <= 13 * 1024);
 
 // Named so the DSP interrupt reads them from zero-wait flash, not an anonymous slow constant.
 static FT8_SYNC: [u8; 7] = [3, 1, 4, 0, 6, 5, 2];

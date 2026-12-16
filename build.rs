@@ -80,6 +80,11 @@ fn main() {
             .unwrap();
         }
     }
+    // Complex baseband at 4 kHz. Both narrow modes keep only ±400 Hz.
+    let narrow = lowpass(3, 1, 32);
+    let fractional = lowpass(5, 2, 32);
+    writeln!(tables, "pub static BASE4: [i16;32] = {narrow:?};").unwrap();
+    writeln!(tables, "pub static BASE8: [i16;64] = {fractional:?};").unwrap();
     // Q15 coefficients, generated only on the build host.
     let q15 = |v: f64| (32767.0 * v).round() as i16;
     let twiddles: Vec<_> = (0..512)

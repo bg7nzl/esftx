@@ -4,6 +4,8 @@ use std::{f64::consts::TAU, mem::size_of};
 
 #[path = "receiver/doppler.rs"]
 mod doppler;
+#[path = "receiver/narrow.rs"]
+mod narrow;
 #[path = "receiver/performance.rs"]
 mod performance;
 

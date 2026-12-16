@@ -356,3 +356,96 @@ fn sweep() {
     }
     report_csv("performance.csv", &csv);
 }
+
+fn narrow_trial(cfg: Config, i: usize, snr: i32) -> (u128, f64, usize, Vec<i16>) {
+    let (bits, _, start) = station(i);
+    let hz = 1120.13 + (i * 73429 % 66000) as f64 / 100.;
+    let mut signal = vec![0; slot(cfg.mode)];
+    add(&mut signal, cfg, bits, hz, 0., start);
+    let white = noise_for(1000 + i as u64, signal.len());
+    (bits, hz, start, mix(&signal, &white, snr))
+}
+
+#[test]
+fn narrow_weak_signals_off_grid() {
+    for (mode, snr) in [(Mode::Ft4, -13), (Mode::Ft8, -17)] {
+        let cfg = Config::new(mode, SampleRate::Hz24000);
+        let mut rx = esftx::NarrowReceiver::new(cfg, 1500);
+        let mut hits = 0;
+        for i in 0..8 {
+            let (bits, hz, start, pcm) = narrow_trial(cfg, i, snr);
+            rx.reset(cfg, 1500);
+            rx.push(&pcm);
+            rx.decode(20, |c, p| {
+                assert_eq!(p.bits(), bits);
+                assert!(c.start_ms.abs_diff(start as i64) < u64::from(mode.symbol_ms()) / 4);
+                assert!((f64::from(c.hz) - hz).abs() < f64::from(mode.spacing_hz()) / 4.);
+                hits += 1;
+            });
+        }
+        assert!(hits >= 6, "{mode:?} {hits}/8");
+    }
+}
+
+// The same input, iteration limit and payload checks on both paths.
+// Never reuse the full-band sweep's unrelated frequency draws as a baseline.
+#[test]
+#[ignore = "paired slot receiver characterization; run in release mode"]
+fn narrow_sweep() {
+    let mut csv = String::from("mode,receiver,snr_db,trials,hits,dt_p95_ms,hz_p95\n");
+    for mode in [Mode::Ft4, Mode::Ft8] {
+        let cfg = Config::new(mode, SampleRate::Hz24000);
+        let levels = match mode {
+            Mode::Ft4 => [-8, -12, -13, -14, -15],
+            Mode::Ft8 => [-8, -16, -17, -18, -19],
+        };
+        let jobs = levels.map(|snr| {
+            std::thread::spawn(move || {
+                let mut decoder = Decoder::new();
+                let mut stream = Receiver::new(cfg);
+                let mut narrow = esftx::NarrowReceiver::new(cfg, 1500);
+                let mut errors = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
+                for i in 0..160 {
+                    let (bits, hz, start, pcm) = narrow_trial(cfg, i, snr);
+                    let mut record = |index: usize, c: Candidate, p: Payload| {
+                        assert_eq!(p.bits(), bits);
+                        errors[index].0.push(c.start_ms.abs_diff(start as i64));
+                        errors[index].1.push((f64::from(c.hz) - hz).abs());
+                    };
+                    stream.reset(cfg);
+                    let mut seen = false;
+                    stream.push(&pcm, |c| {
+                        if let Some(p) = decoder.decode(&c, 20) {
+                            assert_eq!(p.bits(), bits);
+                            if !seen {
+                                record(0, c, p);
+                                seen = true;
+                            }
+                        }
+                    });
+                    narrow.reset(cfg, 1500);
+                    assert_eq!(narrow.push(&pcm), pcm.len());
+                    narrow.decode(20, |c, p| record(1, c, p));
+                }
+                let mut rows = String::new();
+                for (name, (mut dt, mut hz)) in ["stream", "narrow"].into_iter().zip(errors) {
+                    let hits = dt.len();
+                    write!(rows, "{mode:?},{name},{snr},160,{hits},").unwrap();
+                    if hits > 0 {
+                        let k = (95 * hits).div_ceil(100) - 1;
+                        dt.sort_unstable();
+                        hz.sort_by(f64::total_cmp);
+                        writeln!(rows, "{},{:.4}", dt[k], hz[k]).unwrap();
+                    } else {
+                        rows.push_str(",\n");
+                    }
+                }
+                rows
+            })
+        });
+        for job in jobs {
+            csv.push_str(&job.join().unwrap());
+        }
+    }
+    report_csv("narrow.csv", &csv);
+}

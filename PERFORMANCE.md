@@ -2,6 +2,8 @@
 
 [Receive sweep CSV](reports/performance.csv) (2026-12-16) · [Doppler CSV](reports/doppler.csv) and [FT4 fallback CSV](reports/recovery.csv) (2026-12-15)
 
+Sections 1–5 describe the continuous `Receiver`. For slot decoding see [Narrowband paired measurements](#6-narrowband-paired-measurements).
+
 **Continuous reception uses no fixed DT window.** At −8 dB, FT4 and FT8 decode at every tested point from 3 seconds early to 4 seconds late. If an upper layer cuts audio by slot, whether the first sync block and the last data group are received limits the decodable range. For weak signals, choose a reference threshold according to the required success rate.
 
 The measurements below are host tests with synthetic PCM; they quantify the decoder's requirements on the input signal. They do not measure BT9000 RF sensitivity, real satellite-pass success rate, MCU cycle counts, power consumption, or worst-case interrupt time.
@@ -138,9 +140,32 @@ Each input above starts with a fresh receiver. The 25 tracks are a capacity limi
 FT4 and FT8 each received 512 independently generated full-slot white-noise segments, both yielding **0 candidates and 0 erroneous payloads**.
 This does not prove zero false alarms in real channels. Under an independent identically distributed binomial model, zero events give a one-sided 95% upper bound of `1 − 0.05^(1/512) ≈ 0.58%` on the per-slot false-alarm probability, applicable only to this noise model.
 
-## 6. Reproduction and resources
+## 6. Narrowband paired measurements
 
-Linux x86_64, Rust 1.99.1, Release. All three sweeps use 24 kHz mono `i16`, GFSK, full-sample-bandwidth white Gaussian noise, 192 samples per block, and at most 25 LDPC iterations per attempt. Except for cases with deliberately replaced sync blocks, single-signal waveforms maintain continuous phase. The default `decode` is used; when fallback retry is triggered, a single candidate uses at most 50 iterations, while `decode_once` does not retry. A hit requires passing checks and matching the expected 77-bit payload; each target counts once per input. SNR is set by the synthesizer and is not back-calculated from the uncalibrated `Candidate::snr_db`. Regular regressions also cover 12 kHz.
+The [paired sweep](reports/narrow.csv) uses the same 1,600 synthetic slot recordings for both receivers. Each combination of mode and input SNR uses 160 trials at 24 kHz, non-inverted, zero drift, 20 LDPC iterations per attempt. The lowest tone varies from 1120.13 to below 1780.13 Hz and the start from 420 to 579 ms. The narrow receiver is centred at 1500 Hz. These frequencies and the iteration limit differ from section 1.
+
+| Mode | SNR | Stream hits | Narrow hits | P95 start error, stream / narrow | P95 frequency error, stream / narrow |
+|---|---:|---:|---:|---:|---:|
+| FT4 | −8 dB | 160 | 160 | 8 / 3 ms | 3.37 / 2.26 Hz |
+| FT4 | −12 dB | 149 | 160 | 9 / 5 ms | 5.69 / 2.55 Hz |
+| FT4 | −13 dB | 116 | 151 | 8 / 5 ms | 5.69 / 3.41 Hz |
+| FT4 | −14 dB | 54 | 105 | 8 / 6 ms | 5.35 / 3.91 Hz |
+| FT4 | −15 dB | 3 | 27 | 4 / 3 ms | 2.38 / 3.37 Hz |
+| FT8 | −8 dB | 159 | 160 | 45 / 9 ms | 0.72 / 0.55 Hz |
+| FT8 | −16 dB | 153 | 158 | 65 / 16 ms | 1.66 / 0.78 Hz |
+| FT8 | −17 dB | 133 | 146 | 60 / 14 ms | 2.01 / 0.84 Hz |
+| FT8 | −18 dB | 59 | 100 | 49 / 15 ms | 1.43 / 1.01 Hz |
+| FT8 | −19 dB | 11 | 30 | 58 / 11 ms | 1.25 / 1.47 Hz |
+
+P95 is computed on each receiver's own successful decodes, not just shared hits. After CRC verification the narrow receiver uses the known tones to refine the frame-start frequency without changing the sync-based drift measurement. The sweep rejects any unexpected payload. It does not measure frequency or timing errors on missed messages.
+
+This single-station sweep does not measure interference suppression. Separate [narrowband regressions](tests/receiver/narrow.rs) require both payloads with a 12 dB stronger drifting neighbour at 37.5 Hz separation (FT8) or about 72.9 Hz (FT4), in both spectrum directions. They check that stepped and blocking decoding agree and that replay leaves the capture intact.
+
+Clipping tests use FT8 at DT −2200 and +3400 ms with +1 Hz/s drift, and FT4 at DT −1100 and +2450 ms with +60 Hz/s drift. They check the missing soft bits and the shortened drift measurement baseline. These are selected test points, not guaranteed DT limits. The continuous receiver's Doppler matrix and DT limits do not apply to the narrow receiver.
+
+## 7. Reproduction and resources
+
+Linux x86_64, Rust 1.99.1, Release. All sweeps use 24 kHz mono `i16`, GFSK and full-sample-bandwidth white Gaussian noise. The three streaming sweeps use 192 samples per block and at most 25 LDPC iterations per attempt. The paired sweep feeds each slot as one chunk. Except for cases with deliberately replaced sync blocks, single-signal waveforms maintain continuous phase. A hit requires passing checks and matching the expected 77-bit payload; each target counts once per input. SNR is set by the synthesizer and is not back-calculated from the uncalibrated `Candidate::snr_db`. Regular regressions also cover 12 kHz.
 
 Run from the project root. The commands below write to a temporary directory and do not overwrite data in the repository:
 
@@ -151,11 +176,12 @@ ESFTX_REPORT_DIR="$out" cargo test --release --offline --locked --test receiver 
 diff -u reports/performance.csv "$out/performance.csv"
 diff -u reports/doppler.csv "$out/doppler.csv"
 diff -u reports/recovery.csv "$out/recovery.csv"
+diff -u reports/narrow.csv "$out/narrow.csv"
 ```
 
 - [Receive sweep](tests/receiver/performance.rs): 434 groups, 8,354 inputs. `setting` is interpreted as dB, ms, half-tone spacing, or station count according to `case`. `inputs` is the number of inputs, `targets` is transmitted station instances, `hits` is the number of hits, `candidates` is the number of candidates before decoding, and `unexpected` is the number of valid payloads not belonging to any known transmitter. Error columns are blank when there are no hits.
 - [Doppler sweep](tests/receiver/doppler.rs): `initial_hz_s` is the actual initial slope of the synthesized signal; `prior_hz_s` is the predicted value passed to the receiver. Do not confuse either with candidate field names.
 - [Fallback study](tests/receiver/performance.rs): 32 groups, 2,048 inputs. `offset_hz_s` is actual slope minus configured slope; `decoy` marks whether sync blocks were replaced. `hit_mask_hex` records 64 hit/miss results bit by bit starting from the least significant bit, allowing case-by-case checking with the same message, frequency, timing, and noise.
 - `thumbv7em-none-eabihf`, `nightly-2026-10-01`, Cortex-M4, `opt-level=z`:
-  `Receiver` 13,288 B, `Decoder` 870 B, each `Candidate` 208 B; optional
+  `Receiver` 13,288 B plus `Decoder` 870 B, or `NarrowReceiver` 13,296 B including LDPC. Each `Candidate` is 208 B; optional
   `CallsignTable<N>` is `16 × N + 4` B. Object sizes exclude call stacks and external buffers.

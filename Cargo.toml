@@ -1,10 +1,10 @@
 [package]
 name = "esftx"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.88"
 authors = ["bg7nzl <bg7nzl@163.com>"]
-description = "Embedded System FTx: heapless streaming FT4/FT8 receiver, encoder and callsign hashing"
+description = "Embedded System FTx: heapless streaming and narrowband FT4/FT8 receivers, encoder and callsign hashing"
 license = "MIT"
 repository = "https://github.com/bg7nzl/esftx"
 

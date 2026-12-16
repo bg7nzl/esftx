@@ -137,7 +137,7 @@ impl Decoder {
         self.attempt(c.mode, iterations)
     }
 
-    fn load(&mut self, c: &Candidate) {
+    pub(crate) fn load(&mut self, c: &Candidate) {
         for (value, &sample) in self.belief.iter_mut().zip(&c.soft) {
             *value = sample as i16;
         }
@@ -160,6 +160,17 @@ impl Decoder {
     }
 
     fn attempt(&mut self, mode: Mode, iterations: u8) -> Option<Payload> {
+        self.advance(mode, iterations).break_value().flatten()
+    }
+
+    // Continue means the beliefs still violate parity, so a worker can
+    // yield and resume without loading the candidate a second time.
+    pub(crate) fn advance(
+        &mut self,
+        mode: Mode,
+        iterations: u8,
+    ) -> core::ops::ControlFlow<Option<Payload>> {
+        use core::ops::ControlFlow::{Break, Continue};
         for pass in 0..=iterations {
             if self.valid() {
                 let mut word = 0u128;
@@ -169,19 +180,19 @@ impl Decoder {
                 }
                 let data = word >> 14;
                 if word == 0 || crc(data) != (word & 0x3fff) as u16 {
-                    return None;
+                    return Break(None);
                 }
-                return Some(Payload(if mode == Mode::Ft4 {
+                return Break(Some(Payload(if mode == Mode::Ft4 {
                     data ^ WHITEN
                 } else {
                     data
-                }));
+                })));
             }
             if pass != iterations {
                 self.sweep();
             }
         }
-        None
+        Continue(())
     }
 
     fn valid(&self) -> bool {
@@ -237,6 +248,27 @@ fn rows() -> impl Iterator<Item = &'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_sweeps_match_one_attempt() {
+        use core::ops::ControlFlow::{Break, Continue};
+        let payload = Payload::pack("CQ BG7NZL OL63").unwrap();
+        for mode in [Mode::Ft4, Mode::Ft8] {
+            let mut whole = Decoder::new();
+            whole.belief = payload
+                .codeword(mode)
+                .map(|b| if b == 0 { 80 } else { -80 });
+            // Enough erasures to require more than one four-sweep slice.
+            whole.belief[..65].fill(0);
+            let mut stepped = Decoder::new();
+            stepped.belief = whole.belief;
+            assert_eq!(whole.attempt(mode, 7), Some(payload));
+            assert_eq!(stepped.advance(mode, 4), Continue(()));
+            assert_eq!(stepped.advance(mode, 3), Break(Some(payload)));
+            assert_eq!(stepped.belief, whole.belief);
+            assert_eq!(stepped.feedback, whole.feedback);
+        }
+    }
 
     #[test]
     fn retry_weights_only_the_middle_group_and_preserves_signs() {

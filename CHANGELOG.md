@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.2 — 2026-12-16
+
+### Added
+
+`NarrowReceiver` for FT8 and FT4 slot decoding around a selectable audio centre. It retains about 800 Hz of compressed spectra, follows Doppler drift across sync blocks and treats clipped data as erasures. Call `decode` for blocking operation or `start_decode` and `decode_step` to yield between steps. Capture and decoding share storage, keeping LDPC inside the 13 KiB receiver limit.
+
+If the first pass verifies any messages, a second pass limits power along the re-encoded tone paths of up to eight of them. Regressions require both payloads with a neighbour 12 dB stronger at 37.5 Hz separation (FT8) or about 72.9 Hz (FT4), in both spectrum directions. That check is separate from the single-station sweep.
+
+On the same 160 synthetic slots, narrowband hits are 105/160 against streaming 54/160 for FT4 at −14 dB, and 100/160 against 59/160 for FT8 at −18 dB. All five signal levels are in the [paired measurements](PERFORMANCE.md#6-narrowband-paired-measurements). The streaming public interface is unchanged, and so are the measurements in sections 1–5.
+
 ## 0.1.1 — 2026-12-16
 
 ### Fixed

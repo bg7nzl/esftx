@@ -55,7 +55,7 @@ fn rotate(r: i32, i: i32, index: usize) -> (i32, i32) {
     ((r * c - i * s + 16384) >> 15, (r * s + i * c + 16384) >> 15)
 }
 
-fn fft(z: &mut [Complex], mut headroom: u32, mut step: usize) {
+pub(crate) fn fft(z: &mut [Complex], mut headroom: u32, mut step: usize) {
     let mut stride = 512 / step;
     while step < z.len() {
         let shift = u32::from(headroom == 0);
@@ -87,7 +87,7 @@ fn power(z: &[Complex], k: usize) -> u32 {
 }
 
 #[inline(always)]
-fn windowed(s: i16, window: &[i16], n: usize, p: usize) -> i16 {
+pub(crate) fn windowed(s: i16, window: &[i16], n: usize, p: usize) -> i16 {
     ((i32::from(s) * i32::from(window[p.min(n - p)]) + 32768) >> 16) as i16
 }
 
@@ -220,30 +220,34 @@ impl Audio {
         }
         fft(z, peak.leading_zeros().saturating_sub(2), 1024 / n);
         let bins = &mut row[..count];
-        // Four steps per octave of power. Find the median in a histogram so
-        // a loud carrier does not set the gain for the entire passband.
-        let mut hist = [0u16; 32];
-        let mut peak = 0;
-        for (i, level) in bins.iter_mut().enumerate() {
-            let log = log_power(power(z, i + first)) as usize;
-            hist[log / 4] += 1;
-            peak = peak.max(log);
-            *level = log as i8;
-        }
-        let mut total = 0;
-        let mut floor = peak.saturating_sub(64);
-        for (i, &num) in hist.iter().enumerate() {
-            total += num;
-            if total as usize >= count / 2 {
-                floor = floor.max(i * 4 + 2);
-                break;
-            }
-        }
         // A carrier >25 dB above the floor calls for lower sidelobes
         // on the next overlapping FT4 window. Otherwise favor sensitivity.
-        self.isolate = peak > floor + 34;
-        for v in bins {
-            *v = (i16::from(*v) - floor as i16).clamp(-12, 64) as i8;
+        self.isolate = normalize(bins, |i| power(z, i + first)) > 34;
+    }
+}
+
+pub(crate) fn normalize(bins: &mut [i8], mut power_at: impl FnMut(usize) -> u32) -> usize {
+    // Four steps per octave of power. Find the median in a histogram so
+    // a loud carrier does not set the gain for the entire passband.
+    let mut hist = [0u16; 32];
+    let mut peak = 0;
+    for (i, level) in bins.iter_mut().enumerate() {
+        let log = log_power(power_at(i)) as usize;
+        hist[log / 4] += 1;
+        peak = peak.max(log);
+        *level = log as i8;
+    }
+    let mut total = 0;
+    let mut floor = peak.saturating_sub(64);
+    for (i, &num) in hist.iter().enumerate() {
+        total += num;
+        if total as usize >= bins.len() / 2 {
+            floor = floor.max(i * 4 + 2);
+            break;
         }
     }
+    for v in bins {
+        *v = (i16::from(*v) - floor as i16).clamp(-12, 64) as i8;
+    }
+    peak.saturating_sub(floor)
 }

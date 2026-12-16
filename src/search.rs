@@ -39,16 +39,20 @@ static QUANTIZED: [u8; 256] = {
     values
 };
 
-fn pair(a: i8, b: i8) -> u8 {
+pub(crate) fn pair(a: i8, b: i8) -> u8 {
     QUANTIZED[a as u8 as usize] | (QUANTIZED[b as u8 as usize] << 4)
 }
 
 static LEVELS: [i8; 16] = [-9, -6, -3, 0, 3, 6, 9, 12, 15, 17, 22, 28, 35, 43, 53, 62];
 
 #[inline(always)]
-fn unpack(packed: &[u8], bin: usize) -> i8 {
-    let nibble = (packed[bin / 2] >> (4 * (bin % 2))) & 15;
-    LEVELS[nibble as usize]
+pub(crate) fn nibble(packed: &[u8], bin: usize) -> usize {
+    usize::from((packed[bin / 2] >> (4 * (bin % 2))) & 15)
+}
+
+#[inline(always)]
+pub(crate) fn unpack(packed: &[u8], bin: usize) -> i8 {
+    LEVELS[nibble(packed, bin)]
 }
 
 // Handle unpaired endpoints once. The inner loop reads one packed byte
@@ -257,7 +261,7 @@ impl History {
     }
 }
 
-fn tone(cfg: Config, j: usize) -> usize {
+pub(crate) fn tone(cfg: Config, j: usize) -> usize {
     if cfg.inverted {
         cfg.mode.labels().len() - 1 - j
     } else {
@@ -542,7 +546,7 @@ fn reliability(diff: i32) -> i8 {
     ((diff + ((diff >> 31) & 3)) >> 2).clamp(-100, 100) as i8
 }
 
-fn demap(
+pub(crate) fn demap(
     cfg: Config,
     at: f32,
     scale: usize,
