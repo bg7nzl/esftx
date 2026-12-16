@@ -15,6 +15,8 @@ const PEAKS: usize = 32;
 static AMP: [i8; 16] = [0, 1, 3, 5, 8, 12, 17, 24, 33, 40, 57, 72, 86, 102, 115, 127];
 type Iq = [i16; 2];
 
+fn noop_row(_: f32, _: f32, _: &[i8]) {}
+
 // Ten score bits (at most 21 × 30), eight bits for time and two
 // seven-bit endpoint bins. Interior coarse bins are determined by the line.
 #[derive(Clone, Copy, Default)]
@@ -267,10 +269,21 @@ impl NarrowReceiver {
     /// of PCM samples consumed. Once decoding starts, returns zero until
     /// reset. No search or decoding takes place here.
     pub fn push(&mut self, pcm: &[i16]) -> usize {
+        self.push_with_spectrum(pcm, noop_row)
+    }
+
+    /// [`Self::push`], and one callback per completed spectrum row.
+    ///
+    /// `first_hz` is the audio frequency of `levels[0]`, `step_hz` the bin
+    /// spacing. `levels` is relative to that row's floor, about 0.75 dB per
+    /// step, clipped to −12..=64, and is valid only for the call. The row
+    /// covers the capture window (about ±400 Hz around the tuned centre).
+    pub fn push_with_spectrum(&mut self, pcm: &[i16], on_row: fn(f32, f32, &[i8])) -> usize {
         let Phase::Capture(front) = &mut self.phase else {
             return 0;
         };
         let mode = self.slot.cfg.mode;
+        let center = self.slot.center;
         let ms = if mode == Mode::Ft4 { 7500 } else { 15000 };
         let limit = ms * 4 * front.decimation as usize;
         let count = pcm.len().min(limit - front.samples);
@@ -278,7 +291,7 @@ impl NarrowReceiver {
         for &sample in &pcm[..count] {
             if front.feed(mode, sample) {
                 let at = usize::from(self.slot.rows) * width;
-                front.spectrum(mode, &mut self.slot.packed[at..at + width]);
+                front.spectrum(mode, &mut self.slot.packed[at..at + width], center, on_row);
                 self.slot.rows += 1;
             }
         }
@@ -892,7 +905,7 @@ impl Channel {
         self.filled == if mode == Mode::Ft8 { 256 } else { 64 }
     }
 
-    fn spectrum(&mut self, mode: Mode, out: &mut [u8]) {
+    fn spectrum(&mut self, mode: Mode, out: &mut [u8], center: u16, on_row: fn(f32, f32, &[i8])) {
         let n = self.filled;
         let mut work = [[0; 2]; 256];
         let z = &mut work[..n * mode.grid()];
@@ -913,6 +926,10 @@ impl Channel {
             let [r, j] = z[(z.len() + i - out.len()) & (z.len() - 1)].map(i32::from);
             (r * r) as u32 + (j * j) as u32
         });
+        let shown = 2 * out.len();
+        let step = mode.bin_hz();
+        let first = f32::from(center) - shown as f32 * step * 0.5;
+        on_row(first, step, &levels[..shown]);
         for (b, &[lo, hi]) in out.iter_mut().zip(levels.as_chunks::<2>().0) {
             *b = pair(lo, hi);
         }

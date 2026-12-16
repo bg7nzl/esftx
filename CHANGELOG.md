@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 — 2026-12-16
+
+### Added
+
+`NarrowReceiver::push_with_spectrum` reports each completed capture row (`first_hz`, `step_hz`, floor-relative levels) for a display. `push` is unchanged. Capture, search, and the published measurements are unchanged.
+
 ## 0.1.2 — 2026-12-16
 
 ### Added

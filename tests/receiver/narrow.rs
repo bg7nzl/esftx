@@ -1,6 +1,7 @@
 // Copyright (c) 2026 bg7nzl <bg7nzl@163.com>
 use super::*;
 use esftx::NarrowReceiver;
+use std::sync::Mutex;
 
 fn results(rx: &mut NarrowReceiver) -> Vec<(u128, Candidate)> {
     let mut hits = Vec::new();
@@ -10,6 +11,30 @@ fn results(rx: &mut NarrowReceiver) -> Vec<(u128, Candidate)> {
         hits.push((p.bits(), c));
     });
     hits
+}
+
+fn record_row(first: f32, step: f32, levels: &[i8]) {
+    let mut row = ROW.lock().unwrap();
+    row.0 += 1;
+    row.1 = first;
+    row.2 = step;
+    row.3 = levels.len();
+}
+
+static ROW: Mutex<(usize, f32, f32, usize)> = Mutex::new((0, 0.0, 0.0, 0));
+
+#[test]
+fn spectrum_rows_cover_the_tuned_window() {
+    let cfg = Config::new(Mode::Ft8, SampleRate::Hz24000);
+    let mut rx = NarrowReceiver::new(cfg, 1500);
+    *ROW.lock().unwrap() = (0, 0.0, 0.0, 0);
+    let pcm = vec![0i16; 24_000 / 2];
+    rx.push_with_spectrum(&pcm, record_row);
+    let (rows, first, step, n) = *ROW.lock().unwrap();
+    assert!(rows >= 1, "rows {rows}");
+    assert!((first - 1_100.0).abs() < 1.0, "first bin {first}");
+    assert!((step - 6.25).abs() < 0.01, "step {step}");
+    assert_eq!(n, 128);
 }
 
 #[test]
