@@ -107,7 +107,7 @@ The decoder uses layered normalized min-sum, checks all 83 constraints and the C
 
 The current implementation relies on successful capture by the first sync block; it has no multi-pass interference cancellation, prior-message assistance, or orbital prediction. SNR is uncalibrated, and synthetic-signal regressions cannot infer real-hardware sensitivity.
 
-Current-version data: [receive performance details](reports/performance.csv) · [Doppler sweep details](reports/doppler.csv) · [FT4 fallback details](reports/recovery.csv).
+Current-version data: [receive performance details](reports/performance.csv) · [Doppler sweep details](reports/doppler.csv) · [FT4 fallback details](reports/recovery.csv). Version history: [Changelog](CHANGELOG.md).
 Historical archive: [receive test report before dual-slope fallback](reports/2026-12-15.md).
 
 ## Rights

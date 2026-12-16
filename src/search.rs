@@ -8,6 +8,12 @@ const HISTORY: usize = 13; // 7 at half-symbol or 4 at quarter-symbol hops
 const TRACKS: usize = 25;
 const _: () = assert!(TRACKS <= u32::BITS as usize); // overlap mask
 
+// Above any attainable sync score. Keep the frequency reserved through
+// the trailing FT8 sync, without delaying candidate delivery.
+const FT8_TAIL: i16 = i16::MAX;
+const FT8_CHECK_SYMBOLS: usize = 10;
+const BUSY_HOLD: u8 = 1 + 2 * FT8_CHECK_SYMBOLS as u8;
+
 const fn quantize(x: i8) -> u8 {
     match x {
         ..=-8 => 0,
@@ -68,7 +74,9 @@ const HISTORY_BYTES: usize = BINS / 2 * HISTORY;
 
 struct History {
     packed: [u8; HISTORY_BYTES],
-    head: usize,
+    head: u8,
+    busy_rows: u8,
+    busy_hops: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +91,17 @@ impl History {
         Self {
             packed: [0; HISTORY_BYTES],
             head: 0,
+            busy_rows: 0,
+            busy_hops: 0,
         }
+    }
+
+    fn crowded(&self) -> bool {
+        self.busy_hops == BUSY_HOLD
+    }
+
+    fn recently_crowded(&self) -> bool {
+        self.busy_hops != 0
     }
 
     // Ring positions are independent of the 64-bit capture clock. FT4 needs
@@ -97,10 +115,11 @@ impl History {
 
     #[inline(always)]
     fn row(&self, mode: Mode, back: usize) -> &[u8] {
-        let index = if self.head < back {
-            self.head + Self::depth(mode) - back
+        let head = usize::from(self.head);
+        let index = if head < back {
+            head + Self::depth(mode) - back
         } else {
-            self.head - back
+            head - back
         };
         let width = mode.bins() / 2;
         let start = index * width;
@@ -110,10 +129,30 @@ impl History {
     fn insert(&mut self, mode: Mode, spectrum: &[i8]) {
         let width = spectrum.len() / 2;
         self.head += 1;
-        if self.head == Self::depth(mode) {
+        if usize::from(self.head) == Self::depth(mode) {
             self.head = 0;
         }
-        let start = self.head * width;
+        let start = usize::from(self.head) * width;
+        // Count occupied 75 Hz bands rather than bins: a single loud
+        // station can light up several adjacent bins. Require six bands
+        // ~12 dB above the floor in at least four of the last eight hops.
+        if mode == Mode::Ft8 {
+            let busy = spectrum
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .filter(|band| band.iter().any(|&v| v >= 16))
+                .nth(5)
+                .is_some();
+            self.busy_rows = (self.busy_rows << 1) | u8::from(busy);
+            // Remember occupancy for the data check even if all stations
+            // stop together. New syncs use only current occupancy.
+            self.busy_hops = if self.busy_rows.count_ones() >= 4 {
+                BUSY_HOLD
+            } else {
+                self.busy_hops.saturating_sub(1)
+            };
+        }
         for (packed, bins) in self.packed[start..start + width]
             .iter_mut()
             .zip(spectrum.as_chunks::<2>().0)
@@ -176,13 +215,30 @@ impl History {
             let k = start + tone(cfg, symbol as usize) * scale;
             let y = i32::from(unpack(row, k));
             level += y;
-            let mut rival = -9;
-            for j in (start..start + width).step_by(scale) {
-                if j != k {
-                    rival = rival.max(i32::from(unpack(row, j)));
+            score += if self.crowded() {
+                // A loud station raises the whole channel. Score the Costas
+                // peak against competitors, not the absolute power. A tone
+                // between bins can also light up its immediate neighbour.
+                let mut adjacent = -9;
+                let mut distant = -9;
+                for j in start..start + width {
+                    match j.abs_diff(k) {
+                        0 => {}
+                        1 => adjacent = adjacent.max(i32::from(unpack(row, j))),
+                        _ => distant = distant.max(i32::from(unpack(row, j))),
+                    }
                 }
-            }
-            score += y.min(cap) + (y - rival).clamp(-20, 14);
+                let rival = adjacent.max(distant);
+                (y - rival).clamp(-8, 12) + (y - distant).clamp(-6, 14) + 4
+            } else {
+                let mut rival = -9;
+                for j in (start..start + width).step_by(scale) {
+                    if j != k {
+                        rival = rival.max(i32::from(unpack(row, j)));
+                    }
+                }
+                y.min(cap) + (y - rival).clamp(-20, 14)
+            };
             // Fit a parabola to the log peak, excluding non-maximal samples.
             let a = y - i32::from(unpack(row, k - scale));
             let b = y - i32::from(unpack(row, k + scale));
@@ -214,7 +270,7 @@ struct Track {
     // End of first sync block, in analysis hops.
     epoch: u64,
     contrast: i32,
-    rank: i16,  // at most 5 weighted sync blocks × 7 symbols × 44
+    rank: i16,  // zero is free; FT8_TAIL reserves a completed track
     level: i8,  // mean log power at first sync, relative to the noise floor
     base: f32,  // tone spacings from the low edge at first sync
     slope: f32, // tone spacings per symbol
@@ -299,9 +355,29 @@ impl Track {
                     row.len(),
                 );
             }
+            if cfg.mode == Mode::Ft8 && index + 1 == FT8_CHECK_SYMBOLS && history.recently_crowded()
+            {
+                self.check_ft8_data();
+            }
             return (index + 1) * cfg.mode.bits_per_symbol() == self.bits.len();
         }
         false
+    }
+
+    // The trailing Costas sequence looks just like a new frame. Before the
+    // next slot can arrive, demote tracks with little evidence of data.
+    // The least certain bit measures the gap between the top two tones.
+    fn check_ft8_data(&mut self) {
+        let mut margin = 0;
+        for &[a, b, c] in self.bits[..3 * FT8_CHECK_SYMBOLS].as_chunks::<3>().0 {
+            margin += i16::from(a.abs().min(b.abs()).min(c.abs()));
+        }
+        let excess = margin / FT8_CHECK_SYMBOLS as i16 - 16;
+        if excess < 0 {
+            self.rank /= 4;
+        } else {
+            self.rank += 2 * excess.min(12);
+        }
     }
 
     fn refine(&mut self, cfg: Config, history: &History, block: usize, distance: f32) {
@@ -536,6 +612,8 @@ impl Receiver {
         self.config = config;
         self.hops = 0;
         self.history.head = 0;
+        self.history.busy_rows = 0;
+        self.history.busy_hops = 0;
         self.audio.reset();
         for t in &mut self.tracks {
             t.rank = 0;
@@ -582,6 +660,7 @@ impl Receiver {
         let sync = mode.sync(0).len();
         let row = &self.row[..mode.bins()];
         self.history.insert(mode, row);
+        let crowded = self.history.crowded();
         // Both patterns cover 12 hops. FT4 waits one more hop to score
         // the adjacent timings; its narrower rows leave 19 slots in history.
         let delay = usize::from(mode == Mode::Ft4);
@@ -591,16 +670,27 @@ impl Receiver {
         }
         for i in 0..TRACKS {
             let t = &mut self.tracks[i];
+            if t.rank == FT8_TAIL {
+                // The final Costas block ends 72 symbols after the first.
+                // Cover the adjacent half-symbol timing as well.
+                if tick - t.epoch >= 2 * (72 + 1) {
+                    t.rank = 0;
+                }
+                continue;
+            }
             if t.rank == 0 || !t.advance(tick, cfg, &self.history, row) {
                 continue;
             }
             let rank = core::mem::take(&mut t.rank);
-            // Require evidence over the data, not just a chance sync match:
-            // average best tone at least two power octaves above the floor.
+            // A busy FT8 passband biases the row floor upward. Require a
+            // higher track score in place of the two-octave power cut.
+            let min_rank = if mode == Mode::Ft4 || crowded {
+                150
+            } else {
+                100
+            };
             let symbols = t.bits.len() / mode.bits_per_symbol();
-            // The rank includes two internal sync blocks for FT4, one for FT8.
-            let min_rank = if mode == Mode::Ft4 { 150 } else { 100 };
-            if t.contrast < symbols as i32 * 16 * 8 || rank < min_rank {
+            if rank < min_rank || (!crowded && t.contrast < symbols as i32 * 16 * 8) {
                 continue;
             }
             let ramp = usize::from(mode == Mode::Ft4);
@@ -641,6 +731,9 @@ impl Receiver {
                 soft: t.bits,
             };
             if mode == Mode::Ft8 {
+                if self.history.recently_crowded() {
+                    t.rank = FT8_TAIL;
+                }
                 let (epoch, base) = (t.epoch, t.base);
                 if let Some(other) = self
                     .tracks
@@ -679,12 +772,12 @@ impl Receiver {
                     continue;
                 }
             }
-            admit(&mut self.tracks, mode, epoch, p, slope);
+            admit(&mut self.tracks, mode, epoch, p, slope, crowded);
         }
     }
 }
 
-fn admit(tracks: &mut [Track; TRACKS], mode: Mode, epoch: u64, p: Peak, slope: f32) {
+fn admit(tracks: &mut [Track; TRACKS], mode: Mode, epoch: u64, p: Peak, slope: f32, crowded: bool) {
     let mut victim = 0;
     let mut overlaps = 0u32;
     for (i, t) in tracks.iter().enumerate() {
@@ -695,15 +788,30 @@ fn admit(tracks: &mut [Track; TRACKS], mode: Mode, epoch: u64, p: Peak, slope: f
             continue;
         }
         let age = epoch - t.epoch;
-        if age > mode.hops() as u64 || (p.base - t.base).abs() >= 1.6 {
+        let separation = (p.base - t.base).abs();
+        if crowded || t.rank == FT8_TAIL {
+            // Suppress repeated locks on the same station, including its
+            // middle sync. Compare at the incoming peak's epoch.
+            // Even with the tail guard, the age is below 146 hops.
+            let predicted = t.base + age as u32 as f32 * 0.5 * t.slope;
+            if (p.base - predicted).abs() >= 3.0 {
+                continue;
+            }
+        } else if age > mode.hops() as u64 || separation >= 1.6 {
             continue;
         }
         // A weak FT8 sync can straddle two half-symbol windows. Keep the
         // second timing for diversity, but not at the expense of strong peaks.
-        if mode == Mode::Ft8 && age == 1 && p.score.max(i32::from(t.rank)) < 140 {
+        let diversity_limit = if crowded { 100 } else { 140 };
+        if mode == Mode::Ft8
+            && age == 1
+            && (!crowded || separation < 0.6)
+            && p.score.max(i32::from(t.rank)) < diversity_limit
+        {
             continue;
         }
-        if i32::from(t.rank) >= p.score {
+        let margin = if crowded && age > 2 { 32 } else { 0 };
+        if i32::from(t.rank) + margin >= p.score {
             return;
         }
         overlaps |= 1 << i;
@@ -774,6 +882,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn crowded_ft8_requires_persistent_distributed_energy() {
+        let ft8 = Config::new(Mode::Ft8, SampleRate::Hz12000);
+        let mut rx = Receiver::new(ft8);
+        let mut row = [0; BINS];
+        row[..24].fill(32);
+        for _ in 0..8 {
+            rx.history.insert(Mode::Ft8, &row);
+        }
+        assert!(!rx.history.crowded());
+        for band in 2..6 {
+            row[band * 12] = 16;
+        }
+        for i in 1..=4 {
+            rx.history.insert(Mode::Ft8, &row);
+            assert_eq!(rx.history.crowded(), i == 4);
+        }
+        for _ in 0..20 {
+            rx.history.insert(Mode::Ft8, &[0; BINS]);
+        }
+        assert!(!rx.history.crowded());
+        assert!(rx.history.recently_crowded());
+        rx.reset(CFG);
+        rx.history.insert(Mode::Ft4, &row[..288]);
+        assert!(!rx.history.recently_crowded());
+        assert!(!rx.history.crowded());
+        rx.reset(ft8);
+        rx.history.insert(Mode::Ft8, &row);
+        assert!(!rx.history.crowded());
+    }
+
+    #[test]
+    fn ft8_tail_guard_expires_before_the_next_slot() {
+        let mut rx = Receiver::new(Config::new(Mode::Ft8, SampleRate::Hz12000));
+        rx.tracks[0] = Track {
+            rank: FT8_TAIL,
+            epoch: 12,
+            base: 50.,
+            ..Track::EMPTY
+        };
+        let tail = Peak {
+            score: 200,
+            base: 50.,
+            level: 25,
+        };
+        admit(&mut rx.tracks, Mode::Ft8, 156, tail, 0., false);
+        assert_eq!(rx.tracks[1].rank, 0);
+        rx.hops = 157;
+        rx.scan(&mut |_| panic!("duplicate candidate"));
+        assert_eq!(rx.tracks[0].rank, FT8_TAIL);
+        rx.hops += 1;
+        rx.scan(&mut |_| panic!("duplicate candidate"));
+        assert_eq!(rx.tracks[0].rank, 0);
+    }
+
+    #[test]
+    fn crowded_ft8_distinguishes_data_from_another_sync() {
+        let mut tracks = [Track::EMPTY; TRACKS];
+        let peak = Peak {
+            score: 90,
+            base: 100.,
+            level: 20,
+        };
+        admit(&mut tracks, Mode::Ft8, 12, peak, 0.125, true);
+        tracks[0].bits[..30].fill(24);
+        tracks[0].check_ft8_data();
+        // Five tones of movement in 40 symbols: compare at the new epoch.
+        let repeat = Peak {
+            score: 120,
+            base: 105.,
+            ..peak
+        };
+        admit(&mut tracks, Mode::Ft8, 92, repeat, 0.125, true);
+        assert_eq!(tracks[0].epoch, 12);
+        assert_eq!(tracks[1].rank, 0);
+
+        // A large margin on two bits does not resolve a tie on the third.
+        let mut ghost = [Track::EMPTY; TRACKS];
+        admit(&mut ghost, Mode::Ft8, 12, peak, 0.125, true);
+        for bits in ghost[0].bits[..30].as_chunks_mut::<3>().0 {
+            *bits = [-80, 0, 80];
+        }
+        ghost[0].check_ft8_data();
+        admit(&mut ghost, Mode::Ft8, 92, repeat, 0.125, true);
+        assert_eq!(ghost[0].epoch, 92);
+        assert_eq!(ghost[1].rank, 0);
     }
 
     fn sync(block: usize, offset_bins: usize, predicted: i8, shifted: i8) -> History {

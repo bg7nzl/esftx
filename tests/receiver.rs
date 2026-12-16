@@ -444,6 +444,42 @@ fn ft8_distinct_payloads_at_capacity() {
 }
 
 #[test]
+fn crowded_ft8_across_slots() {
+    // Stagger both the timing and the level. Each frequency carries a new
+    // message next slot, so a stale track cannot count as a new decode.
+    let mut cfg = Config::new(Mode::Ft8, SampleRate::Hz12000);
+    for inverted in [false, true] {
+        cfg.inverted = inverted;
+        let mut rx = Receiver::new(cfg);
+        for slot in 0..3 {
+            let mut pcm = seeded_noise(cfg, 40 + slot as u32);
+            let mut signal = vec![0; pcm.len()];
+            let stations = (0..25).map(|i| {
+                let bits = CQ + (((slot * 25 + i) as u128) << 3);
+                (
+                    bits,
+                    310. + i as f64 * 98.,
+                    420 + (i * 37 + slot * 47) % 160,
+                )
+            });
+            for (bits, hz, start) in stations.clone() {
+                signal.fill(0);
+                add(&mut signal, cfg, bits, hz, 0., start);
+                let divisor = if bits & 8 == 0 { 2 } else { 1 };
+                for (sample, s) in pcm.iter_mut().zip(&signal) {
+                    *sample += s / divisor;
+                }
+            }
+            let found = receive(&mut rx, &pcm, 191);
+            let hits = stations
+                .filter(|(bits, _, _)| found.iter().any(|(p, _)| p == bits))
+                .count();
+            assert!(hits >= 18, "inverted={inverted}, slot={slot}: {hits}/25");
+        }
+    }
+}
+
+#[test]
 fn weak_signals_between_analysis_windows() {
     // Uniform white noise across 6 kHz. Scale its RMS relative to the
     // 1400-peak sinusoid, with SNR referenced to a 2500 Hz bandwidth.

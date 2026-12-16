@@ -1,6 +1,6 @@
 # esftx receive performance
 
-2026-12-15 · [Receive sweep CSV](reports/performance.csv) · [Doppler CSV](reports/doppler.csv) · [FT4 fallback CSV](reports/recovery.csv)
+[Receive sweep CSV](reports/performance.csv) (2026-12-16) · [Doppler CSV](reports/doppler.csv) and [FT4 fallback CSV](reports/recovery.csv) (2026-12-15)
 
 **Continuous reception uses no fixed DT window.** At −8 dB, FT4 and FT8 decode at every tested point from 3 seconds early to 4 seconds late. If an upper layer cuts audio by slot, whether the first sync block and the last data group are received limits the decodable range. For weak signals, choose a reference threshold according to the required success rate.
 
@@ -126,12 +126,12 @@ Each station is at +10 dB, equal amplitude, starting simultaneously with differe
 
 | Stations per slot | Spacing | FT4 hits | FT8 hits |
 |---:|---:|---:|---:|
-| 6 | 470.4 Hz | 72/72 | 66/72 |
-| 12 | 213.82 Hz | 144/144 | 135/144 |
-| 18 | 138.35 Hz | 216/216 | 200/216 |
-| 25 | 98 Hz | 300/300 | 273/300 |
+| 6 | 470.4 Hz | 72/72 | 72/72 |
+| 12 | 213.82 Hz | 144/144 | 144/144 |
+| 18 | 138.35 Hz | 216/216 | 216/216 |
+| 25 | 98 Hz | 300/300 | 300/300 |
 
-25 tracks is the capacity limit and does not guarantee decoding 25 stations. Different timing hypotheses may consume multiple tracks. Frequencies and spacing also change with station count, so the table's differences cannot be attributed solely to track capacity.
+Each input above starts with a fresh receiver. The 25 tracks are a capacity limit, not a guarantee: different timing hypotheses can consume multiple tracks. A separate regression, `crowded_ft8_across_slots`, keeps one receiver running for three consecutive slots with staggered starts, two signal levels and new payloads each slot. It requires at least 18 of 25 messages in every slot, in both spectrum directions.
 
 ### Pure noise
 
